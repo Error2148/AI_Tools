@@ -62,6 +62,10 @@ Verify CAN-H/CAN-L wiring, common ground, termination, arbitration bitrate, CAN-
 
 Verify the bus is active and correctly terminated, another node can acknowledge frames, the identifier type is correct, and payload length is valid. A short or zero HHS transmit result produces `send_failed`, with `bus_status` in its details. Check the [send error details](cli.md#transmit) before deciding whether to retry: some frames may already have been accepted, and acceptance does not establish peer reception.
 
+## Adapter keeps transmitting after the tool was killed
+
+Ctrl+C and normal exits close the channel, which stops retransmission. If the process is killed while an unacknowledged frame is pending, the adapter keeps retransmitting it on the bus. Open that channel once with any command, e.g. `monitor --channel N --duration 0.5 --json` with the bus's bitrates, to stop it.
+
 ## LIN: no frames or `response_timeout`
 
 LIN needs 12 V on the bus: an external supply, or `--power` on adapters with a built-in supply (only when asked). `lin monitor` sees traffic only while some master sends headers. When `lin request` reports `headers_seen` above zero, the header went out but no slave answered that ID. `lin_checksum_error` usually means the slave uses the other checksum model: retry with `--checksum classic` or `--checksum enhanced`.

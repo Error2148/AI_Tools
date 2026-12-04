@@ -461,6 +461,47 @@ def test_cli_send_reports_applied_timing_and_bus_status(fake_hhs, cli_send) -> N
     }
 
 
+@pytest.mark.parametrize(
+    "bus, expected",
+    [
+        ((1_000_000, 5_000_000, True),
+         {"bitrate": 1_000_000, "data_bitrate": 5_000_000, "fd": True}),
+        ((250_000, None, False), {"bitrate": 250_000, "data_bitrate": None, "fd": False}),
+    ],
+)
+def test_cli_detect_finds_wired_channel_and_bitrates_while_listening(
+    fake_hhs, capsys, tmp_path, bus, expected
+) -> None:
+    nominal, data, brs = bus
+    applied = {}
+
+    def initialize(channel, pointer):
+        config = ctypes.cast(pointer, ctypes.POINTER(hhs.CanFdConfig)).contents
+        applied[channel] = (config.nominal_baudrate, config.data_baudrate, config.model)
+        return 0
+
+    def receive(channel, frames, _capacity, _timeout):
+        heard_nominal, heard_data, model = applied[channel]
+        assert model == 2  # every attempt is hardware listen-only
+        if channel != 1 or heard_nominal != nominal or (brs and heard_data != data):
+            return 0
+        frames[0].arbitration_id = 0x183
+        frames[0].dlc = 9 if brs else 2
+        frames[0].frame_type = 0b1100 if brs else 0
+        return 1
+
+    fake_hhs.CANFD_Init = FakeFunction(initialize)
+    fake_hhs.CANFD_Receive = FakeFunction(receive)
+    code = cli.main(
+        ["detect", "--json", "--window", "0.005", "--config", str(tmp_path / "missing.json")]
+    )
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert output["details"]["suggested"] == {"channel": 1, **expected}
+    assert output["details"]["channels"][0]["found"] is False
+
+
 def test_linux_library_addresses_device_and_channel(monkeypatch) -> None:
     monkeypatch.setattr(hhs, "_WINDOWS", False)
     calls = []

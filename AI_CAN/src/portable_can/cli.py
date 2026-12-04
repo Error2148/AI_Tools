@@ -31,6 +31,7 @@ from .frames import (
     FULL_MASK,
     FrameClock,
     data_text,
+    format_can_id,
     frame_record,
     match_data,
     message_to_dict,
@@ -677,6 +678,115 @@ def _stats(args: argparse.Namespace) -> int:
     return _emit(args, payload)
 
 
+# Ordered by how common they are, so typical buses are found in the first few tries.
+_DETECT_NOMINAL = (500_000, 1_000_000, 250_000, 125_000, 800_000, 100_000, 50_000)
+_DETECT_DATA = (2_000_000, 5_000_000, 4_000_000, 8_000_000, 1_000_000)
+
+
+def _listen_sample(
+    connection: dict[str, Any], nominal: int, data: int, window: float
+) -> dict[str, Any]:
+    """Frames heard in hardware listen-only mode at one bitrate pair."""
+    attempt = {
+        **connection, "bitrate": nominal, "data_bitrate": data, "fd": True, "termination": False,
+    }
+    sample: dict[str, Any] = {"frames": 0, "fd": False, "brs": False, "ids": set()}
+    with open_bus(attempt, listen_only=True) as bus:
+        deadline = time.monotonic() + window
+        while (remaining := deadline - time.monotonic()) > 0:
+            message = bus.recv(timeout=remaining)
+            if message is None or message.is_error_frame:
+                continue
+            sample["frames"] += 1
+            sample["fd"] |= bool(message.is_fd)
+            sample["brs"] |= bool(message.bitrate_switch)
+            sample["ids"].add(format_can_id(message.arbitration_id, message.is_extended_id))
+    return sample
+
+
+def _detect_channel(connection: dict[str, Any], window: float) -> dict[str, Any]:
+    """Try nominal rates in order; at each, try data rates until a bit-rate-switched frame
+    decodes."""
+    tries = 0
+    for nominal in _DETECT_NOMINAL:
+        heard = None
+        for data in (rate for rate in _DETECT_DATA if rate >= nominal):
+            tries += 1
+            sample = _listen_sample(connection, nominal, data, window)
+            if sample["brs"]:
+                heard, data_bitrate = sample, data
+                break
+            if sample["frames"] and heard is None:
+                heard, data_bitrate = sample, None
+        if heard is not None:
+            return {
+                "channel": connection["channel"],
+                "found": True,
+                "bitrate": nominal,
+                "data_bitrate": data_bitrate,
+                "fd": heard["fd"],
+                "frames": heard["frames"],
+                "ids": sorted(heard["ids"])[:20],
+                "tries": tries,
+            }
+    return {"channel": connection["channel"], "found": False, "tries": tries}
+
+
+def _detect(args: argparse.Namespace) -> int:
+    _, _, connection = _load_runtime(args)
+    if connection["interface"] != "hhs":
+        raise ToolError("detect_unsupported", "detect needs the hhs interface.", exit_code=2)
+    if not math.isfinite(args.window) or args.window <= 0:
+        raise ToolError("detect_options_invalid", "Window must be positive.", exit_code=2)
+    if connection.get("channel") is not None:
+        from .backends.hhs import channel_label, parse_channel
+
+        try:
+            channels = [channel_label(parse_channel(connection["channel"]))]
+        except ValueError as exc:
+            raise ToolError("channel_invalid", str(exc), exit_code=2) from exc
+    else:
+        channels = [
+            device["channel"]
+            for device in scan_connection(connection)
+            if device.get("type") != "lin"
+        ]
+        if not channels:
+            raise ToolError("no_device", "No CAN channel was found for interface 'hhs'.")
+
+    results = []
+    for channel in channels:
+        try:
+            results.append(_detect_channel({**connection, "channel": channel}, args.window))
+        except ToolError as exc:
+            results.append(
+                {"channel": channel, "found": False,
+                 "error": {"code": exc.code, "message": exc.message}}
+            )
+    found = [entry for entry in results if entry["found"]]
+    if not found:
+        raise ToolError(
+            "no_traffic",
+            "No frames were heard at the common bitrates; the bus may be silent, held by "
+            "another program, or use another bitrate.",
+            details={"channels": results},
+        )
+    best = max(found, key=lambda entry: entry["frames"])
+    suggested = {key: best[key] for key in ("channel", "bitrate", "data_bitrate", "fd")}
+    heard = "; ".join(
+        f"channel {entry['channel']} at {entry['bitrate']}"
+        + (f"/{entry['data_bitrate']}" if entry["data_bitrate"] else "")
+        + (" FD" if entry["fd"] else "")
+        for entry in found
+    )
+    payload = result(
+        "detect",
+        f"Heard traffic on {heard}.",
+        details={"channels": results, "suggested": suggested},
+    )
+    return _emit(args, payload)
+
+
 def _decode(args: argparse.Namespace) -> int:
     database, database_path = load_database(args.database)
     if args.list:
@@ -1134,6 +1244,19 @@ def build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
         "--active", action="store_true", help="Participate in ACK instead of listen-only"
     )
     stats.set_defaults(func=_stats)
+
+    detect = commands.add_parser(
+        "detect", help="Find the wired channel and its bitrates by listening at common rates"
+    )
+    _add_output_options(detect)
+    detect.add_argument(
+        "--channel", help="Channel to check; omitted or 'auto' checks every CAN channel"
+    )
+    detect.add_argument("--dll", help="HHS library override")
+    detect.add_argument(
+        "--window", type=float, default=0.5, help="Seconds to listen at each bitrate pair"
+    )
+    detect.set_defaults(func=_detect)
 
     decode = commands.add_parser("decode", help="Decode one frame or a log with a CAN database")
     _add_output_options(decode)

@@ -46,6 +46,17 @@ Every HHS CAN command that opens a bus (`monitor`, `stats`, `log`, `send`, `requ
 
 `timing` is what the library actually applied (`data` only on FD connections); compare `sample_point_percent` with the other nodes. `bus_status` is read when the command finishes: `state` is `normal`, `error_warning`, `error_passive`, `bus_off`, or `unknown` (the adapter has reported no status since opening); `last_error` is `null`, `bit_stuffing`, `form`, `ack`, `bit_recessive`, `bit_dominant`, or `crc`. See [Reading bus status](troubleshooting.md#reading-bus-status).
 
+## Detect
+
+```powershell
+& $can detect --json
+& $can detect --channel 1 --window 1 --json
+```
+
+`detect` finds which channel is wired and at what bitrates, without transmitting: every attempt opens the channel in hardware listen-only mode. It checks every CAN channel when no channel is given or with `--channel auto`, otherwise the given or saved channel. At each nominal bitrate (500k, 1M, 250k, 125k, 800k, 100k, 50k) it tries data bitrates 2M, 5M, 4M, 8M, and 1M, listening `--window` seconds (default 0.5) per pair, and stops at the first nominal rate that decodes frames, keeping the data rate under which bit-rate-switched frames decode. Each pair costs about one second: a busy bus is usually found within 15 s, and a silent channel takes about 35 s.
+
+`details.channels[]` reports each channel's `found`, `bitrate`, `data_bitrate` (null when no bit-rate-switched frame was heard), `fd`, `frames`, `ids` (up to 20), and `tries`, or an `error` such as `hhs_open_failed` for a channel another program holds. `details.suggested` is the found channel with the most frames. `no_traffic` means nothing decoded at any tried rate: the bus is silent or uses another bitrate.
+
 ## Monitor
 
 ```powershell

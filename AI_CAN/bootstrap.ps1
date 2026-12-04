@@ -21,7 +21,7 @@ function Invoke-BasePython {
         return
     }
 
-    throw "Python 3.10 or newer was not found. Use the prebuilt dist/can-tool package or install 64-bit Python."
+    throw "Python 3.10 or newer was not found. Download the ready-to-run package https://github.com/Error2148/AI_Tools/releases/latest/download/AI_CAN-windows-x64.zip or install 64-bit Python."
 }
 
 if ($Force -and (Test-Path -LiteralPath $venv)) {
