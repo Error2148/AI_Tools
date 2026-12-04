@@ -1,0 +1,4 @@
+interface:
+  display_name: "Portable CAN Tool"
+  short_description: "Portable CAN send, receive, logging, and DBC analysis"
+  default_prompt: "Use $can to scan the connected CAN adapter and perform the requested CAN operation."

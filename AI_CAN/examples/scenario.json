@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {"op": "send", "id": "0x123", "data": "01"},
+    {"op": "periodic", "id": "0x123", "data": "02", "interval": 0.1, "seconds": 0.5},
+    {"op": "wait", "seconds": 0.1},
+    {"op": "expect", "id": "0x456", "prefix": "AA ??", "timeout": 0.3},
+    {"op": "capture", "seconds": 0.1, "ids": ["0x456"], "max_frames": 20}
+  ]
+}

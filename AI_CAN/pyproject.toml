@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portable-can-tool"
+version = "0.3.0"
+description = "Portable, AI-friendly CAN tooling with an HHS python-can backend"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Portable CAN Tool contributors" }]
+dependencies = [
+  "python-can==4.6.1",
+  "cantools==42.0.3",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.0.2",
+  "pytest-cov==7.0.0",
+  "ruff==0.14.10",
+  "pyinstaller==6.17.0",
+]
+
+[project.scripts]
+can-tool = "portable_can.cli:main"
+
+[project.entry-points."can.interface"]
+hhs = "portable_can.backends.hhs:HhsBus"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+portable_can = [
+  "vendor/hhs/*.txt",
+  "vendor/hhs/*.rules",
+  "vendor/hhs/windows-x64/*.dll",
+  "vendor/hhs/linux-*/*.so",
+  "vendor/hhs/linux-*/*.so.0",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,7 @@
+25c9aeb6b785033a6d97330347d24f64a06eff587ddb176dd8536bacfcfcb1ad  windows-x64/HCanbus.dll
+79d78c94108dd34d24433c7deae88bf899ddbcf5666a8834fbf29275f9d0f956  linux-aarch64/libcanbus.so
+4ef0eb3b2d55588a2f3135e07ac8ac398f7714e36fc48fd1fcbc206d280fe39a  linux-aarch64/libusb-1.0.so.0
+c5d560f863e0a1f22b60b26e7b291d422a04bee20f594b8d1b2f10d6b41432ab  linux-amd64/libcanbus.so
+a07ed3e3c556b24accd5f0b20a0e2d738b103a7ad4b77f536a9b569e0ed15972  linux-amd64/libusb-1.0.so.0
+5e4447ef8356fdaac165b18848f86e5b563f4f5bc5bbd15318c5e532b63de00f  linux-armhf/libcanbus.so
+312c43a1a2f2b24ead1cf050c7d98d154960bea2779a55376aa5ceb6e892fc10  linux-armhf/libusb-1.0.so.0

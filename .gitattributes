@@ -1,0 +1,4 @@
+*.sh text eol=lf
+*.so binary
+*.so.0 binary
+*.dll binary

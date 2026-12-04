@@ -1,0 +1,12 @@
+.venv/
+.venv-linux/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+logs/
+config/can.local.json
+config/can.json
