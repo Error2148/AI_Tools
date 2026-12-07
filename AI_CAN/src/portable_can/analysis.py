@@ -7,14 +7,23 @@ from typing import Any
 from .frames import data_text, format_can_id
 
 
-def estimated_frame_bits(message) -> int:
+def estimated_frame_bits(message, bitrate: int, data_bitrate: int | None) -> float:
+    """Frame length in nominal bit times, with a 20 percent stuffing allowance.
+
+    A BRS frame sends ESI through CRC at the data bitrate, so those bits take
+    bitrate / data_bitrate nominal bit times each.
+    """
     identifier_bits = 29 if message.is_extended_id else 11
-    if message.is_fd:
-        crc_bits = 21 if message.dlc > 16 else 17
-        base = 1 + identifier_bits + 12 + (message.dlc * 8) + crc_bits + 2 + 7 + 3
-    else:
-        base = 1 + identifier_bits + 6 + (message.dlc * 8) + 15 + 2 + 7 + 3
-    return int(base * 1.2)
+    if not message.is_fd:
+        return (1 + identifier_bits + 6 + (message.dlc * 8) + 15 + 2 + 7 + 3) * 1.2
+    crc_bits = 21 if message.dlc > 16 else 17
+    # SOF, ID, RRS/IDE/FDF/res/BRS, then CRC delimiter, ACK, ACK delimiter, EOF, IFS.
+    nominal_bits = 1 + identifier_bits + 5 + 3 + 7 + 3
+    # ESI, DLC, data, stuff count, CRC, and the fixed stuff bits over stuff count + CRC.
+    data_bits = 1 + 4 + (message.dlc * 8) + 4 + crc_bits + (4 + crc_bits + 3) // 4
+    if message.bitrate_switch and data_bitrate:
+        data_bits = data_bits * bitrate / data_bitrate
+    return (nominal_bits + data_bits) * 1.2
 
 
 @dataclass
@@ -26,14 +35,14 @@ class FrameStats:
     changes: dict[tuple[int, bool], int] = field(default_factory=lambda: defaultdict(int))
     last_data: dict[tuple[int, bool], bytes] = field(default_factory=dict)
     total_frames: int = 0
-    total_bits: int = 0
+    total_bits: float = 0.0
     error_frames: int = 0
 
     def add(self, message) -> None:
         key = (message.arbitration_id, bool(message.is_extended_id))
         data = bytes(message.data)
         self.total_frames += 1
-        self.total_bits += estimated_frame_bits(message)
+        self.total_bits += estimated_frame_bits(message, self.bitrate, self.data_bitrate)
         if message.is_error_frame:
             self.error_frames += 1
         self.counts[key] += 1
@@ -72,7 +81,10 @@ class FrameStats:
             "error_frames": self.error_frames,
             "unique_ids": len(self.counts),
             "bus_load_percent": round(load, 3),
-            "bus_load_note": "Estimate using nominal bitrate and a 20 percent stuffing allowance.",
+            "bus_load_note": (
+                "Estimate using nominal bitrate, data bitrate for BRS data phases, "
+                "and a 20 percent stuffing allowance."
+            ),
             "ids": [entry(key) for key in ordered[:top]],
         }
         if watched:
