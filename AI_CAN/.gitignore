@@ -10,3 +10,5 @@ dist/
 logs/
 config/can.local.json
 config/can.json
+*.egg-info/
+资料/
