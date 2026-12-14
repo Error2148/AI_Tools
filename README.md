@@ -5,6 +5,8 @@
 | 工具 | 用途 |
 |---|---|
 | [AI_CAN](AI_CAN/) | 禾华盛 USB 适配器的 CAN / CAN-FD / LIN：自动识别通道和波特率、监听、统计、发帧、DBC 解码，输出 JSON |
+| [AI_CAM](AI_CAM/) | 手机（IP Webcam App）当摄像头让 AI 看实物：拍照、定频连拍、录像、切前后摄像头、手电、变焦、对焦，输出 JSON |
+| [AI_PID](AI_PID/) | 真机 PID 调参：AI 往固件里加采集模块，经串口或调试器（J-Link、ST-Link、OpenOCD）做试验，辨识被控对象、算参数并上机验证，输出 JSON 和报告。AI 读 `AI_PID/SKILL.md` |
 
 用户这样说就行：
 

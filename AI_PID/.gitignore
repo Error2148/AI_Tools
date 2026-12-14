@@ -1,0 +1,15 @@
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+*.egg-info/
+tests/sim/*.exe
+tests/boards/*/project/bsp/libboard.a
+tests/boards/*/project/tools/
+tests/boards/*/project/*.sh
+tests/boards/*/project/board.cfg
+pid_session/
