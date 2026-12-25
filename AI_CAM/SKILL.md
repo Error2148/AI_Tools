@@ -36,7 +36,7 @@ description: 用安卓手机看板子、仪表、指示灯和运动机构，或�
 
 首次预览或采集时，自动低画质的手机会优先使用支持的 1600×1200、60 FPS 上限，实际帧率可能更低。不要为提高清晰度重复改手机设置。正常关窗会尝试恢复自动调整项。YOLO 自动选择 CPU 或更快的 GPU，`preview --json` 看 `details.analysis.backend`；不要为识别另装 CUDA。预览画面与框独立更新，框可能滞后；要准确匹配某一帧用 `detect 文件`，不要拿实时框测时序。
 
-电脑预览自动打开。拍照、裁剪、识别和追踪按校正后的画面取坐标；不要只看 `status` 里的手机编码分辨率猜方向。已有预览时，单次识别、裁剪和文件追踪会短暂显示来源缩略图，不影响实时任务或原文件。时间是电脑收帧时间，不是曝光时间；保留 MP4 同名的 `.frames.json`。失败读 `error.code`、`error.message`，不要拿中断的录制做测量。
+电脑预览自动打开，默认横屏，跟随手机视频方向。用普通 `snap` 的画面取裁剪、识别和追踪坐标。需要竖屏时用 `set orientation portrait`，恢复横屏用 `set orientation landscape`。已有预览时，单次识别、裁剪和文件追踪会短暂显示来源缩略图，不影响实时任务或原文件。时间是电脑收帧时间，不是曝光时间；保留 MP4 同名的 `.frames.json`。失败读 `error.code`、`error.message`，不要拿中断的录制做测量。
 
 仅诊断或调整时用 `status` 看 `settings`、`allowed`、`cameras`。`camera main|tele|ultrawide|front|ID`、`focus` 自动或 `focus 20` 厘米、`zoom 2`、`torch on|off`、`set video_size 1920x1080`。先记原值，逐镜头恢复自己的改动，不覆盖用户的新设置。采集中不要切镜头。
 

@@ -8,27 +8,6 @@ import time
 from cam_link import CamError
 
 
-def orientation_header(orientation, jpeg):
-    """CameraX can deliver sensor-native MJPEG while its still is EXIF oriented.
-
-    Establish the convention on the first frame after a stream change. Preserve
-    explicit phone rotations, portrait encodes and camera-provided metadata.
-    """
-    from PIL import Image
-
-    if orientation is None:
-        return None
-    with Image.open(io.BytesIO(jpeg)) as picture:
-        if picture.height > picture.width or 'exif' in picture.info:
-            return None
-    # Add a standard orientation tag without decoding/re-encoding a single
-    # pixel. Pillow, OpenCV and the saved burst all see the same coordinates.
-    exif = Image.Exif()
-    exif[274] = orientation
-    tag = exif.tobytes()
-    return b'\xff\xd8\xff\xe1' + (len(tag) + 2).to_bytes(2, 'big') + tag
-
-
 def picture_note(title, image, boxes=()):
     """Make a small, explicitly identified still for the preview's inset."""
     from PIL import Image

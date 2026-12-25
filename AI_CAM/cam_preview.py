@@ -35,11 +35,10 @@ class LiveView:
         self.closed = False
         self.note = None
         self.orientation = None
-        self.header = None
         self.camera = None
         self.buffer = deque()
         self.lost = False
-        self.last_photo = None
+        self.photos = (0, None)
         self.recording = None
         self.phone_recording = None
         self.consumers = set()
@@ -57,7 +56,12 @@ class LiveView:
                 overlay = self.analysis.display(frame)
             if self.note and time.perf_counter() >= self.note_until:
                 self.note = None
-            return frame, self.last_photo, self.recording or self.phone_recording, stale, overlay, self.note
+            return frame, self.photos, self.recording or self.phone_recording, stale, overlay, self.note
+
+    def photo_saved(self):
+        # Multiple successful writes can land between two GUI polls.
+        with self.lock:
+            self.photos = self.photos[0] + 1, int(time.time())
 
     def show(self, note):
         with self.lock:
@@ -87,7 +91,6 @@ class LiveView:
     def _reset_locked(self, orientation):
         self.buffer.clear()
         self.orientation = orientation
-        self.header = None
         self.note = None
         if self.analysis:
             if self.analysis.mode == 'track':
@@ -135,13 +138,6 @@ class LiveView:
                     with self.lock:
                         if self.camera is not cam:
                             return
-                        if self.header is None:
-                            try:
-                                self.header = cam_live.orientation_header(self.orientation, frame[1]) or b''
-                            except OSError:
-                                continue  # Wait for a complete first JPEG.
-                        if self.header:
-                            frame = frame[0], self.header + memoryview(frame[1])[2:]
                         self.lost = False
                         self.buffer.append(frame)
                         if self.analysis:
@@ -205,7 +201,8 @@ class LiveView:
         try:
             yield
         finally:
-            self.recording = None
+            with self.lock:
+                self.recording = None
 
 
 # Serialize only window creation. A native local pipe (Unix socket on POSIX) exists

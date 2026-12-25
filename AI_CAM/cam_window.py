@@ -77,6 +77,30 @@ def _status(analysis, visible):
     return f"{name} · {detail}"
 
 
+class _CaptureRim(tk.Frame):
+    def __init__(self, root, shots):
+        super().__init__(root, bg=_DARK, width=640, height=360)
+        self.shown = shots
+        self.flash_until = None
+        self.color = _DARK
+
+    def indicate(self, shots, recording, now):
+        # Separate even back-to-back shots by one redraw at the base color.
+        if self.flash_until is not None:
+            if now >= self.flash_until or shots > self.shown:
+                self.flash_until = None
+        elif shots > self.shown:
+            self.shown += 1
+            self.flash_until = now + 0.25
+
+        color = _RED if recording else _DARK
+        if self.flash_until is not None:
+            color = "#ff9099" if recording else _RED
+        if color != self.color:
+            self.configure(bg=color)
+            self.color = color
+
+
 class _StreamInfo(tk.Label):
     """Measure frames actually drawn, not incoming frames or analysis updates."""
     def __init__(self, parent, caption):
@@ -277,7 +301,7 @@ def run(view, stop):
     root.title("AI Camera")
     root.minsize(320, 200)
     bounds = min(680, root.winfo_screenwidth() * 2 // 5), min(560, root.winfo_screenheight() // 2)
-    last_photo = view()[1]
+    shots, last_photo = view()[1]
 
     bar = tk.Frame(root, bg=_BAR, padx=10, pady=5)
     bar.pack(side="bottom", fill="x")
@@ -293,7 +317,7 @@ def run(view, stop):
     record.pack(side="left")
 
     # Reserve the rim permanently so flashing never changes the image geometry.
-    rim = tk.Frame(root, bg=_DARK, width=640, height=360)
+    rim = _CaptureRim(root, shots)
     rim.pack(fill="both", expand=True)
     rim.pack_propagate(False)
     screen = _Screen(rim, bounds)
@@ -317,21 +341,16 @@ def run(view, stop):
     bar.rowconfigure(0, minsize=button.winfo_reqheight())
     root.bind("<Escape>", lambda event: stop() if controls.winfo_ismapped() else None)
 
-    elapsed = flash_until = control_state = None
+    elapsed = control_state = None
 
     def poll():
-        nonlocal last_photo, elapsed, flash_until, control_state
-        frame, saved, recording, disconnected, analysis, note = view()
+        nonlocal last_photo, elapsed, control_state
+        frame, (shots, saved), recording, disconnected, analysis, note = view()
         now = time.perf_counter()
+        rim.indicate(shots, recording is not None, now)
         if saved != last_photo:
             last_photo = saved
             photo.configure(text=_photo_text(saved))
-            if saved is not None:
-                rim.configure(bg=_RED)
-                flash_until = now + 0.25
-        if flash_until is not None and now >= flash_until:
-            rim.configure(bg=_DARK)
-            flash_until = None
 
         seconds = None if recording is None else max(0, int(now - recording))
         if seconds != elapsed:

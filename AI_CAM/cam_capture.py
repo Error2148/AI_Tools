@@ -46,9 +46,9 @@ def snap(cam, args, live):
     CAPTURES.mkdir(exist_ok=True)
     path = CAPTURES / f"{'photo' if args.photo else 'snap'}-{stamp()}.jpg"
     path.write_bytes(jpeg)
+    live.photo_saved()
     if note:
         live.show(note)
-    live.last_photo = time.time()
     return f'Saved {path} ({w}x{h})', dict(path=str(path), width=w, height=h)
 
 
@@ -89,6 +89,7 @@ def burst(cam, args, live):
                 continue
             name = f'{len(rows):05d}_+{elapsed:.6f}s.jpg'
             (folder / name).write_bytes(jpg)
+            live.photo_saved()
             rows.append(dict(path=name, offset_s=round(elapsed, 6)))
             if len(rows) == args.count:
                 break
@@ -100,7 +101,6 @@ def burst(cam, args, live):
         tiles.append(_tile(i, rows[i]['offset_s'], img))
     write_sheet(sheet, tiles)
     _index(index, rows, first, kind='burst')
-    live.last_photo = time.time()
     info = dict(folder=str(folder), index=str(index), sheet=str(sheet), count=len(rows),
                 first=str(folder / rows[0]['path']), width=w, height=h,
                 span_s=round(elapsed, 6), stream_fps=round((seen - 1) / elapsed, 2) if elapsed else None)

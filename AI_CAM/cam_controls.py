@@ -45,12 +45,9 @@ def _selected(info: dict) -> dict:
     raise CamError("unsupported", "The app reports no matching active lens; select one with camera")
 
 
-def stream_orientation(info: dict):
-    """Use the sensor's native mounting only for an unrotated stream."""
-    lens = _selected(info)
-    if int(lens['lensSettings']['rotate']) == 0:
-        return {90: 6, 180: 3, 270: 8}.get(lens.get('sensorOrientation'))
-    return None
+def stream_orientation(info: dict) -> int:
+    """The phone rotates the stream. A change invalidates cached frames and tracking."""
+    return int(_selected(info)['lensSettings']['rotate'])
 
 
 class PreviewProfile:
