@@ -1,312 +1,185 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["opencv-python-headless>=4.8", "pillow>=10"]
+# dependencies = [
+#   "opencv-python-headless>=4.8",
+#   "pillow>=10",
+#   "onnxruntime-directml==1.24.4; sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and python_version >= '3.11' and python_version < '3.15'",
+# ]
 # ///
-"""cam-tool: control Android IP Camera from a desktop or AI agent."""
-
+"""AI_CAM: observe a phone camera or inspect existing media locally."""
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import subprocess
 import sys
-import time
 
+import cam_detect
+import cam_frames
+import cam_live
 import cam_preview
-from cam_controls import apply_setting, camera, focus, set_setting, status, torch, zoom
-from cam_link import CAPTURES, Camera, CamError, connect
-
-
-def stamp() -> str:
-    now = time.time()
-    return time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
-
-
-def jpeg_size(jpeg: bytes) -> tuple[int, int]:
-    """Width and height from the JPEG's frame header."""
-    position = 2
-    while position + 9 <= len(jpeg):
-        marker = jpeg[position + 1]
-        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # a start-of-frame segment
-            height, width = (int.from_bytes(jpeg[at : at + 2], "big") for at in (position + 5, position + 7))
-            return width, height
-        position += 2 + int.from_bytes(jpeg[position + 2 : position + 4], "big")
-    raise CamError("not_an_image", "The JPEG has no frame header")
-
-
-def snap(cam: Camera, args, live) -> tuple[str, dict]:
-    if args.photo:
-        previous = cam.initial["settings"]["snapshotRes"]
-        if previous != "max":
-            apply_setting(cam, "snapshot_res", "max")
-        try:
-            jpeg = cam.get("/video/snapshot", timeout=20)
-        finally:
-            if previous != "max":
-                apply_setting(cam, "snapshot_res", previous)
-    else:
-        with live.frames() as frames:
-            _, jpeg = next(frames)
-    if not jpeg.startswith(b"\xff\xd8"):
-        raise CamError("not_an_image", f"{cam.url} did not return a JPEG")
-    if args.crop:
-        import cv2
-        import numpy as np
-
-        image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
-            raise CamError("not_an_image", f"{cam.url} returned a JPEG that does not decode")
-        height, width = image.shape[:2]
-        left, top, right, bottom = args.crop  # percent; rounding outward keeps at least one pixel
-        rows = slice(math.floor(top * height / 100), math.ceil(bottom * height / 100))
-        columns = slice(math.floor(left * width / 100), math.ceil(right * width / 100))
-        jpeg = cv2.imencode(".jpg", image[rows, columns], [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
-    CAPTURES.mkdir(exist_ok=True)
-    path = CAPTURES / f"{'photo' if args.photo else 'snap'}-{stamp()}.jpg"
-    width, height = jpeg_size(jpeg)
-    path.write_bytes(jpeg)
-    live.last_photo = time.time()
-    return f"Saved {path} ({width}x{height})", {"path": str(path), "width": width, "height": height}
-
-
-def burst(cam: Camera, args, live) -> tuple[str, dict]:
-    import cv2
-    import numpy as np
-
-    tile_width = 480  # A four-column contact sheet fits on a 1920px display.
-    folder = CAPTURES / f"burst-{stamp()}"
-    folder.mkdir(parents=True)
-    shots, tiles, seen, start = [], [], 0, None
-    with live.frames() as frames:
-        for moment, jpeg in frames:
-            start = moment if start is None else start
-            seen += 1
-            if moment - start < len(shots) * args.interval:
-                continue
-            image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
-            if image is None:  # a frame cut short in transit
-                continue
-            offset = moment - start
-            path = folder / f"{len(shots):03d}_+{offset:.2f}s.jpg"
-            path.write_bytes(jpeg)
-            height = round(image.shape[0] * tile_width / image.shape[1])
-            tile = cv2.resize(image, (tile_width, height), interpolation=cv2.INTER_AREA)
-            tile = cv2.copyMakeBorder(tile, 28, 0, 0, 0, cv2.BORDER_CONSTANT)  # label strip above the picture
-            label = f"#{len(shots)} +{offset:.2f}s"
-            cv2.putText(tile, label, (6, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
-            tiles.append(tile)
-            shots.append({"path": str(path), "offset_s": round(offset, 2)})
-            if len(shots) == args.count:
-                live.last_photo = time.time()
-                break
-
-    sheets = []
-    for first in range(0, len(tiles), 16):
-        group = tiles[first : first + 16]
-        columns = min(4, math.ceil(math.sqrt(len(group))))
-        group += [np.zeros_like(group[0])] * (-len(group) % columns)
-        rows = [np.hstack(group[row : row + columns]) for row in range(0, len(group), columns)]
-        path = folder / f"sheet-{len(sheets) + 1}.jpg"
-        path.write_bytes(cv2.imencode(".jpg", np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
-        sheets.append(str(path))
-
-    span = moment - start
-    details = {
-        "folder": str(folder),
-        "sheets": sheets,
-        "frames": shots,
-        "span_s": round(span, 2),
-        "stream_fps": round((seen - 1) / span, 1) if span else None,
-    }
-    return f"{len(shots)} frames over {span:.1f} s; overview: {sheets[0]}", details
-
-
-def record(cam: Camera, args, live) -> tuple[str, dict]:
-    import cv2
-    import numpy as np
-
-    CAPTURES.mkdir(exist_ok=True)
-    path = CAPTURES / f"video-{stamp()}.mp4"
-    spool_path = path.with_suffix(".part")
-    sizes, writer, written = [], None, 0
-    # Frames arrive at whatever rate the phone manages, so spool them as sent and
-    # encode once the real rate is known; the clip then plays at true speed.
-    try:
-        with spool_path.open("wb") as spool, live.frames() as frames:
-            start, first = next(frames)
-            with live.recording_session(start):
-                spool.write(first)
-                sizes.append(len(first))
-                for moment, jpeg in frames:
-                    spool.write(jpeg)
-                    sizes.append(len(jpeg))
-                    if moment - start >= args.seconds:
-                        break
-        span = moment - start
-        fps = (len(sizes) - 1) / span
-        with spool_path.open("rb") as spool:
-            for size in sizes:
-                image = cv2.imdecode(np.frombuffer(spool.read(size), np.uint8), cv2.IMREAD_COLOR)
-                if image is None:  # a frame cut short in transit
-                    continue
-                if writer is None:
-                    shape = image.shape
-                    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, shape[1::-1])
-                    if not writer.isOpened():
-                        raise CamError("encoder_unavailable", "OpenCV could not open an MP4 writer")
-                if image.shape == shape:
-                    writer.write(image)
-                    written += 1
-    finally:
-        spool_path.unlink(missing_ok=True)
-        if writer is not None:
-            writer.release()
-    if not written:
-        raise CamError("no_frames", "No frame of the video stream could be decoded")
-    details = {
-        "path": str(path),
-        "seconds": round(span, 2),
-        "frames": written,
-        "fps": round(fps, 1),
-        "width": shape[1],
-        "height": shape[0],
-    }
-    return f"Recorded {span:.1f} s, {written} frames at {fps:.1f} fps: {path}", details
-
-
-def preview(cam: Camera, args) -> tuple[str, dict]:
-    return f"AI Camera: {cam.url} ({cam.link})", {"url": cam.url, "link": cam.link}
-
-
-CAPTURE = {"snap": snap, "burst": burst, "record": record}
-COMMANDS = {
-    "status": status,
-    "camera": camera,
-    "torch": torch,
-    "zoom": zoom,
-    "focus": focus,
-    "set": set_setting,
-    "preview": preview,
-}
+import cam_sound
+import cam_track
+from cam_capture import burst, record, replay, snap
+from cam_controls import camera, focus, set_setting, status, torch, zoom
+from cam_link import CamError, connect
+from cam_media import crop
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message: str):
-        if "--json" not in sys.argv:
+    def error(self, message):
+        if '--json' not in sys.argv:
             super().error(message)
-        error = {"code": "invalid_arguments", "message": message}
-        print(json.dumps({"status": "error", "action": "arguments", "summary": message, "error": error}))
+        print(json.dumps(failure('arguments', CamError('invalid_arguments', message)), ensure_ascii=False))
         raise SystemExit(2)
 
 
-def number(kind, low: float, high: float = math.inf):
-    def parse(text: str):
+def number(kind, low, high=math.inf):
+    def parse(text):
         value = kind(text)
-        if not low <= value <= high:
-            raise argparse.ArgumentTypeError(f"{text} is outside {low}..{high}")
+        if not low <= value <= high or (kind is float and not math.isfinite(value)):
+            raise argparse.ArgumentTypeError(f'{text} is outside {low}..{high}')
         return value
-
     return parse
 
 
-def region(text: str) -> tuple[float, ...]:
-    """LEFT,TOP,RIGHT,BOTTOM in percent of the frame, as --crop takes it."""
+def box(text):
     try:
-        left, top, right, bottom = edges = tuple(map(float, text.split(",")))
+        left, top, right, bottom = edges = tuple(map(float, text.split(',')))
     except ValueError:
-        raise argparse.ArgumentTypeError(f"{text} is not LEFT,TOP,RIGHT,BOTTOM") from None
-    if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
-        raise argparse.ArgumentTypeError(f"{text} needs 0 <= LEFT < RIGHT <= 100 and 0 <= TOP < BOTTOM <= 100")
+        raise argparse.ArgumentTypeError(f'{text} is not LEFT,TOP,RIGHT,BOTTOM') from None
+    if not (0 <= left < right < math.inf and 0 <= top < bottom < math.inf):
+        raise argparse.ArgumentTypeError('Expected 0 <= LEFT < RIGHT and 0 <= TOP < BOTTOM')
     return edges
 
 
-def build_parser() -> Parser:
-    shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument(
-        "--json", action="store_true", default=argparse.SUPPRESS, help="print the result as one JSON object"
-    )
-    shared.add_argument(
-        "--host",
-        default=argparse.SUPPRESS,
-        metavar="IP[:PORT]",
-        help="Android IP Camera HTTPS address; select and remember this device",
-    )
-    parser = Parser(prog="cam-tool", description=__doc__.splitlines()[0], parents=[shared])
-    commands = parser.add_subparsers(dest="command", required=True)
+def region(text):
+    edges = box(text)
+    if max(edges) > 100:
+        raise argparse.ArgumentTypeError('Use percentages 0..100 for LEFT,TOP,RIGHT,BOTTOM')
+    return edges
 
-    def add(name: str, help: str) -> argparse.ArgumentParser:
+
+def build_parser():
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help='one JSON response')
+    shared.add_argument('--host', default=argparse.SUPPRESS, metavar='IP[:PORT]',
+                        help='explicitly select and remember an Android IP Camera')
+    parser = Parser(prog='cam-tool', description=__doc__, parents=[shared],
+                    epilog='For custom analyses: cam-tool python SCRIPT [ARGS] or cam-tool python -c CODE')
+    commands = parser.add_subparsers(dest='command', required=True)
+
+    def add(name, help):
         return commands.add_parser(name, parents=[shared], help=help, description=help)
 
-    add("status", "connect and show the current settings with their allowed values")
-    sub = add("snap", "save the current video frame as a JPEG")
-    sub.add_argument(
-        "--photo",
-        action="store_true",
-        help="request a full-resolution still instead of a preview frame",
-    )
-    sub.add_argument(
-        "--crop",
-        type=region,
-        metavar="LEFT,TOP,RIGHT,BOTTOM",
-        help="save only this region; the edges are percentages (0 to 100) of the frame's width and height",
-    )
-    sub = add("burst", "save frames at a fixed interval, plus labelled contact sheets")
-    sub.add_argument("--count", type=number(int, 1), default=8, help="frames to keep (default 8)")
-    sub.add_argument(
-        "--interval",
-        type=number(float, 0),
-        default=0.5,
-        help="seconds between kept frames; 0 keeps every frame the stream delivers (default 0.5)",
-    )
-    sub = add("record", "record the video stream to an MP4")
-    sub.add_argument("seconds", type=number(float, 0.1), help="clip length")
-    add("camera", "select a lens by role or camera ID").add_argument(
-        "facing", metavar="front|back|main|tele|ultrawide|ID"
-    )
-    add("torch", "switch the phone's light").add_argument("state", choices=("on", "off"))
-    sub = add("zoom", "set the zoom ratio within the active lens range")
-    sub.add_argument("factor", type=number(float, 0.01))
-    sub = add("focus", "autofocus on the frame centre, or with CM hold the focus at that distance")
-    sub.add_argument("cm", nargs="?", type=number(float, 1), help="manual focus distance in centimetres")
-    sub = add("set", "change a setting listed by status")
-    sub.add_argument("key")
-    sub.add_argument("value")
-    add("preview", "open the shared AI Camera preview window")
+    sub = add('snap', 'take one fresh frame; no status call required')
+    sub.add_argument('--photo', action='store_true', help='request a full-resolution photo')
+    sub.add_argument('--crop', type=region, metavar='L,T,R,B', help='crop the new capture in percent')
+    sub = add('burst', 'timed images + one overview + index.json with per-frame receipt times')
+    sub.add_argument('--count', type=number(int, 1), default=8, help='frames to keep (default 8)')
+    sub.add_argument('--interval', type=number(float, 0), default=0.5, help='seconds apart; 0 keeps every frame')
+    add('record', 'capture a silent MP4 with receipt times and overview').add_argument(
+        'seconds', type=number(float, 0.1))
+    add('replay', 'save the last 5 seconds already buffered in the open preview').add_argument(
+        'seconds', nargs='?', default=cam_preview.HISTORY_SECONDS,
+        type=number(float, 0.1, cam_preview.HISTORY_SECONDS))
+    sub = add('crop', 'extract regions of a saved image without taking another picture')
+    sub.add_argument('source')
+    sub.add_argument('--box', type=box, action='append', metavar='L,T,R,B', help='repeat for multiple regions')
+    sub.add_argument('--px', action='store_true', help='use pixel edges instead of percent')
+    sub.add_argument('--rotate', type=int, choices=(0, 90, 180, 270), default=0, help='clockwise after cropping')
+    sub.add_argument('--scale', type=number(float, 0.01), default=1, help='output scale factor')
+    for module in (cam_frames, cam_track, cam_sound, cam_detect):
+        module.register(add, number, region)
+    add('preview', 'open the shared window; --json includes the current live analysis')
+    add('stop', 'stop live detection or tracking without closing the preview or ending recording')
+    add('status', 'get lens IDs and supported settings, or diagnose connection problems')
+    add('camera', 'select front, back, main, tele, ultrawide or a native ID').add_argument('facing')
+    add('torch', 'switch the phone light').add_argument('state', choices=('on', 'off'))
+    add('zoom', 'change lens zoom ratio').add_argument('factor', type=number(float, 0.01))
+    add('focus', 'default: autofocus; or provide distance in centimetres').add_argument(
+        'cm', nargs='?', type=lambda s: s if s == 'auto' else number(float, 1)(s))
+    sub = add('set', 'change one setting listed in status')
+    sub.add_argument('key')
+    sub.add_argument('value')
     return parser
 
 
+CONTROLS = dict(camera=camera, torch=torch, focus=focus, zoom=zoom, set=set_setting, status=status)
+MEDIA = dict(snap=snap, burst=burst, record=record, replay=replay, crop=crop,
+             frames=cam_frames.frames, track=cam_track.track, sound=cam_sound.sound, detect=cam_detect.detect)
+
+
 def failure(action, exc):
-    return {"status": "error", "action": action, "summary": exc.message,
-            "error": {"code": exc.code, "message": exc.message}}
+    return dict(status='error', action=action, summary=exc.message, error=dict(code=exc.code, message=exc.message))
 
 
-def execute(cam: Camera, args, live) -> dict:
+def execute(cam, args, live):
+    action = args.command
     try:
-        if args.command in CAPTURE:
-            summary, details = CAPTURE[args.command](cam, args, live)
+        if action == 'preview':
+            summary = f'AI Camera: {cam.url} ({cam.link})'
+            details = dict(url=cam.url, link=cam.link, analysis=live.view()[4])
+        elif action == 'stop':
+            live.stop()
+            summary, details = 'Live analysis off', dict(analysis=None)
+        elif getattr(args, 'live', False):
+            summary, details = cam_live.start(live, args)
+        elif action in CONTROLS:
+            summary, details = CONTROLS[action](cam, args)
+            if action == 'camera' or (action == 'set' and args.key in ('camera', 'resolution', 'video_size', 'orientation', 'rotation', 'rotate')):
+                live.clear_history(cam)
+        elif action in ('snap', 'sound'):
+            summary, details = MEDIA[action](cam, args, live)
         else:
-            summary, details = COMMANDS[args.command](cam, args)
-        return {"status": "ok", "action": args.command, "summary": summary, "details": details}
+            import cv2
+            try:
+                summary, details = MEDIA[action](cam, args, live)
+            except cv2.error as exc:
+                raise CamError('media_error', str(exc)) from exc
+            if action == 'detect':
+                cam_preview.show_saved('单帧识别' if live else '文件识别', path=details['preview']['annotated'], live=live)
+            elif action == 'track':
+                cam_preview.show_saved('文件追踪', path=details['preview'])
+        return dict(status='ok', action=action, summary=summary, details=details)
     except CamError as exc:
-        return failure(args.command, exc)
+        return failure(action, exc)
     except OSError as exc:
-        return failure(args.command, CamError("file_error", str(exc)))
+        return failure(action, CamError('file_error', str(exc)))
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
-    if sys.argv[1:] == ["--window"]:
-        cam_preview.serve(execute)
+def main():
+    sys.stdout.reconfigure(encoding='utf-8')
+    if sys.argv[1:] == ['--window']:
+        cam_preview.serve(execute, failure)
         return 0
-    args = build_parser().parse_args()
+    if sys.argv[1:2] == ['python']:
+        # Run custom code only in the caller, never inside the preview's IPC server.
+        return subprocess.call([sys.executable, *sys.argv[2:]])
+    parser = build_parser()
+    args = parser.parse_args()
+    host = getattr(args, 'host', None)
+    source = getattr(args, 'source', None)
+    if host and (source is not None or args.command in ('replay', 'stop')):
+        parser.error('--host cannot select a phone for saved media, history or stop')
+    if getattr(args, 'live', False):
+        if source is not None or getattr(args, 'axis', None) or getattr(args, 'every', None):
+            parser.error('--live uses current camera frames; omit SOURCE, --axis and --every')
+    elif args.command == 'track' and source is None:
+        parser.error('track needs a video/burst SOURCE or --live')
     try:
-        cam = connect(getattr(args, "host", None))
-        result = cam_preview.submit(cam, args)
+        if source is not None or (args.command == 'sound' and args.seconds is None):
+            result = execute(None, args, None)
+        elif args.command == 'sound':
+            result = execute(connect(host), args, None)
+        else:
+            result = cam_preview.submit(args)
     except CamError as exc:
         result = failure(args.command, exc)
-    print(json.dumps(result, ensure_ascii=False) if getattr(args, "json", False) else result["summary"])
-    return 0 if result["status"] == "ok" else 1
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False) if getattr(args, 'json', False) else result['summary'])
+    return 0 if result['status'] == 'ok' else 1
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

@@ -100,7 +100,9 @@ class Camera:
                 jpeg = r.read(size)
                 if len(jpeg) != size or not jpeg.startswith(b'\xff\xd8'):
                     raise CamError('stream_failed', 'Incomplete MJPEG frame')
-                yield time.monotonic(), jpeg
+                # CPython 3.12 on Windows: perf_counter has sub-ms precision;
+                # monotonic can advance in steps of 15.625 ms.
+                yield time.perf_counter(), jpeg
 
 
 def _windows_adapters():

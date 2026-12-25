@@ -45,6 +45,72 @@ def _selected(info: dict) -> dict:
     raise CamError("unsupported", "The app reports no matching active lens; select one with camera")
 
 
+def stream_orientation(info: dict):
+    """Use the sensor's native mounting only for an unrotated stream."""
+    lens = _selected(info)
+    if int(lens['lensSettings']['rotate']) == 0:
+        return {90: 6, 180: 3, 270: 8}.get(lens.get('sensorOrientation'))
+    return None
+
+
+class PreviewProfile:
+    """Temporarily improve the app's automatic low preset, not custom settings."""
+
+    def __init__(self):
+        self.cam = None
+        self.manual = set()
+        self.restore = {}
+
+    def keep(self, key):
+        field = {'video_size': 'resolution', 'resolution': 'resolution', 'fps': 'fps'}.get(key)
+        if field:
+            self.manual.add(field)
+            self.restore.pop(field, None)
+
+    def start(self, cam):
+        if self.cam is not None:
+            return False
+        self.cam = cam
+        info = cam.initial
+        s = info['settings']
+        if (info.get('viewOnly') or info.get('status', {}).get('record', {}).get('recording')
+                or s.get('streamRes') != 'auto' or s.get('resolution') != 'low'):
+            return False
+
+        params = {}
+        if 'resolution' not in self.manual and any(
+                (size['w'], size['h']) == (1600, 1200) for size in _selected(info)['sizes']):
+            params['resolution'] = '1600x1200'
+            self.restore['resolution'] = s['resolution']
+        if ('fps' not in self.manual and int(s['fps']) == 30
+                and any(high == 60 for _, high in s.get('fpsRanges', ()))):
+            params['fps'] = 60
+            self.restore['fps'] = s['fps']
+        if not params:
+            return False
+
+        cam.get('/?' + urlencode(params))
+        cam.initial = cam.info()
+        return True
+
+    def close(self):
+        if self.restore:
+            # Changes made from the phone or another viewer take precedence.
+            try:
+                s = self.cam.info(connect_timeout=1)['settings']
+                if s['streamRes'] != '1600x1200':
+                    self.restore.pop('resolution', None)
+                if int(s['fps']) != 60 or int(s['fpsMin']) > 30:
+                    self.restore.pop('fps', None)
+                if self.restore:
+                    self.cam.get('/?' + urlencode(self.restore), timeout=2)
+            except CamError:
+                pass  # The phone may have already left the network.
+        self.cam = None
+        self.manual.clear()
+        self.restore.clear()
+
+
 def _values(info: dict) -> dict:
     settings = info["settings"]
     lens = _selected(info)["lensSettings"]
@@ -102,7 +168,7 @@ def _allowed(info: dict, lenses: dict) -> dict:
 
 
 def status(cam: Camera, args) -> tuple[str, dict]:
-    info = cam.info()
+    info = cam.initial
     lenses = _lenses(info)
     allowed = _allowed(info, lenses)
     values = _values(info)
@@ -170,7 +236,8 @@ def apply_setting(cam: Camera, key: str, value, info: dict | None = None):
         return value
     param = {"orientation": "rotate", "rotation": "rotate", "video_size": "resolution"}.get(key, key)
     cam.get("/?" + urlencode({param: ORIENTATION[value] if key == "orientation" else value}))
-    actual = _values(cam.info())
+    cam.initial = cam.info()
+    actual = _values(cam.initial)
     if key != "camera" and actual["camera"] != info["settings"]["cameraId"]:
         raise CamError("rejected", "The active camera changed during the operation; check status")
     observed = actual[key]
